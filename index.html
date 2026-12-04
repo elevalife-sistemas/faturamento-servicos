@@ -6147,7 +6147,7 @@ AJUDA_VERSOES.unshift(["V 1.24", "18/11/2026", ["Usuários: campo \"Acompanha os
 // ============================================================
 // AVISO DE VERSAO NOVA: confere a cada 5 min (e ao voltar para a aba) se ha publicacao nova e atualiza a pagina
 // ============================================================
-var APP_BUILD = "20261118201446";
+var APP_BUILD = "20261204113034";
 (function(){
   try { if (/[?&]u=\d+/.test(location.search)){ var q = location.search.replace(/([?&])u=\d+&?/, "$1").replace(/[?&]$/, ""); history.replaceState(null, "", location.pathname + q + location.hash); } } catch(e){}
   var avisado = false, ultima = 0;
@@ -6179,6 +6179,57 @@ var APP_BUILD = "20261118201446";
   setTimeout(conferir, 20000);
 })();
 
+</script>
+<script>
+// ============================================================
+// V 1.25 — Excluir serviço pontual (só quem criou e o administrador)
+// ============================================================
+var ADMIN_EXCLUSAO = ["cristiano@elevalife.com.br"];
+fromSP = (function(orig){ return function(it){ var o = orig(it); try { var u = it.createdBy && it.createdBy.user; if (u) o.__criadoPor = String(u.email || u.userPrincipalName || "").toLowerCase(), o.__criadoNome = u.displayName || ""; } catch (e){} return o; }; })(fromSP);
+function criadorPontual(med){
+  if (med.__criadoPor) return { email: med.__criadoPor, nome: med.__criadoNome || med.__criadoPor };
+  var h = historicoDe(med) || [], r = h.filter(function(x){ return /registrado/i.test(x.o || ""); })[0] || h[0];
+  return { email:"", nome: r ? r.p : "" };
+}
+function podeExcluirPontual(med){
+  if (!med || !ehPontual(med)) return false;
+  var me = String(CURRENT_USER.email || "").toLowerCase(); if (!me) return DEMO;
+  if (ADMIN_EXCLUSAO.indexOf(me) >= 0) return true;
+  var cr = criadorPontual(med);
+  return cr.email ? cr.email === me : (!!cr.nome && norm(cr.nome) === norm(CURRENT_USER.name || ""));
+}
+function excluirPontual(id){
+  var med = byId("medicoes", id); if (!med) return;
+  if (!podeExcluirPontual(med)){ showToast("Só quem registrou o serviço pontual ou o administrador pode excluir.", true); return; }
+  if (med.Status === "NF emitida" || med.NumNF){ showToast("Este serviço já tem NF registrada e não pode ser excluído. Fale com o financeiro para cancelar a NF.", true); return; }
+  var pags = (S.pagamentos || []).filter(function(p){ return String(p.MedicaoId) === String(id) && p.StatusPag !== "Cancelado"; });
+  if (pags.some(function(p){ return p.StatusPag === "Pago"; })){ showToast("Há pagamento a profissional já pago ligado a este serviço. Resolva com o BPO antes de excluir.", true); return; }
+  var P = pontualDe(med), cli = byId("clientes", med.ClienteId) || {};
+  var msg = "Excluir o serviço pontual \"" + (P.descricao || med.UnidadeNome || "") + "\" de " + (cli.Title || "") + " (" + brl(med.ValorFaturar) + ")?" +
+    (liberada(med) ? " Ele já foi liberado ao financeiro: avise o financeiro para não emitir a NF." : "") +
+    (pags.length ? " As " + pags.length + " solicitação(ões) de pagamento ligadas a ele serão canceladas." : "") + " Esta ação não pode ser desfeita.";
+  askConfirm(msg, async function(){
+    try {
+      setLoading(true, "Excluindo...");
+      for (var i = 0; i < pags.length; i++) await api.update("pagamentos", pags[i].id, { StatusPag:"Cancelado" });
+      await api.remove("medicoes", id);
+      setLoading(false); closeModal(); showToast("Serviço pontual excluído.", false); renderCurrent();
+    } catch (e){ setLoading(false); showToast("Não consegui excluir: " + e.message, true); }
+  }, "Excluir");
+}
+openMedicao = (function(orig){ return function(cid, comp, uk){
+  orig.apply(this, arguments);
+  var med = (typeof ukPontual === "function" && ukPontual(uk)) ? medPorUk(cid, uk) : null;
+  if (!med || !podeExcluirPontual(med)) return;
+  var acoes = $("modalBody") && $("modalBody").querySelector(".modal-actions"); if (!acoes) return;
+  var b = document.createElement("button"); b.className = "btn-o btn-danger"; b.innerHTML = "&#128465; Excluir serviço pontual"; b.onclick = function(){ excluirPontual(med.id); };
+  acoes.insertBefore(b, acoes.firstChild);
+}; })(openMedicao);
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.25", "04/12/2026", ["Serviços pontuais: botão \"Excluir serviço pontual\" no painel do serviço, visível só para quem registrou o serviço e para o administrador. Não exclui serviço com NF registrada nem com pagamento já pago; solicitações de pagamento em aberto ligadas a ele são canceladas."]]);
+if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Excluir um serviço pontual", obj:"Remover um serviço pontual lançado por engano.", perfis:"coord", passos:[
+  "Em <b>Serviços pontuais</b>, clique em <b>Abrir</b> no serviço.",
+  "Clique em <b>Excluir serviço pontual</b> (aparece só para quem registrou o serviço e para o administrador).",
+  "Confirme. Se houver solicitação de pagamento em aberto ligada a ele, ela é cancelada. Serviço com NF registrada ou com pagamento já pago não pode ser excluído."] });
 </script>
 <script>
 /* Integração SIGE-novasreceitas -> Faturamento (#novo=, contrato v1). Dois modos:
