@@ -4966,7 +4966,7 @@ async function salvarSolicitacao(id){
   var o = await safe(async function(){
     var nfUrl = file ? await enviarArquivoPag(file) : (link || (pg && pg.NFLink) || "");
     var hist = historicoPag(pg); hist.push({ s: pg ? (pg.StatusPag || "Solicitado") : "Solicitado", d:new Date().toISOString(), p:CURRENT_USER.name, o: pg ? "Solicitação alterada" : "Solicitação criada" });
-    var f = { Title: v("sp_fav") + " – " + fmtDate(d), Solicitante:v("sp_sol"), SolicitanteEmail: pg ? pg.SolicitanteEmail : CURRENT_USER.email, ProfissionalId: p ? String(p.id) : "", Favorecido:v("sp_fav"), Empresa:v("sp_emp"), DataSolicitacao: pg ? pg.DataSolicitacao : todayISO(), DataPagamento:d, Valor:valor, Remuneracao:rem, AjudaCusto:aj, Modalidade:mod, Meio:meio, DadosPagamento:dados, Motivo:v("sp_mot"), Descricao:v("sp_desc"), Area:v("sp_area"), Projeto:v("sp_proj"), Obs:v("sp_obs"), NFLink:nfUrl, MedicaoId: med ? String(med.id) : "", ClienteId: med ? String(med.ClienteId) : "", HistoricoPag: JSON.stringify(hist) };
+    var f = { Title: v("sp_fav") + " – " + fmtDate(d), Solicitante:v("sp_sol"), SolicitanteEmail: pg ? pg.SolicitanteEmail : CURRENT_USER.email, ProfissionalId: p ? String(p.id) : "", Favorecido:v("sp_fav"), Empresa:v("sp_emp"), DataSolicitacao: pg ? pg.DataSolicitacao : todayISO(), DataPagamento:d, Valor:valor, Remuneracao:rem, AjudaCusto:aj, Modalidade:mod, Meio:meio, DadosPagamento:dados, Motivo:v("sp_mot"), Descricao:v("sp_desc"), Area:v("sp_area"), Projeto:v("sp_proj"), Obs:v("sp_obs"), NFLink:nfUrl, MedicaoId: med ? String(med.id) : "", ClienteId: med ? String(med.ClienteId) : (v("sp_cli") || (pg && !pg.MedicaoId ? (pg.ClienteId || "") : "")), HistoricoPag: JSON.stringify(hist) };
     if (!pg){ f.StatusPag = "Solicitado"; }
     else if (pg.StatusPag === "Pendência"){ f.StatusPag = "Solicitado"; hist[hist.length - 1].o = "Pendência respondida: solicitação alterada"; f.HistoricoPag = JSON.stringify(hist); }
     var r = pg ? await api.update("pagamentos", pg.id, f) : await api.create("pagamentos", f);
@@ -6147,7 +6147,7 @@ AJUDA_VERSOES.unshift(["V 1.24", "18/11/2026", ["Usuários: campo \"Acompanha os
 // ============================================================
 // AVISO DE VERSAO NOVA: confere a cada 5 min (e ao voltar para a aba) se ha publicacao nova e atualiza a pagina
 // ============================================================
-var APP_BUILD = "20261207134911";
+var APP_BUILD = "20261207180613";
 (function(){
   try { if (/[?&]u=\d+/.test(location.search)){ var q = location.search.replace(/([?&])u=\d+&?/, "$1").replace(/[?&]$/, ""); history.replaceState(null, "", location.pathname + q + location.hash); } } catch(e){}
   var avisado = false, ultima = 0;
@@ -6467,6 +6467,88 @@ if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Substituir uma NF canc
   "Na nota cancelada, clique em <b>Substituir NF (cancelada)</b>.",
   "Informe a data do cancelamento, o nº e a data da nova NF e o motivo. Salve.",
   "A nota passa a mostrar o nº novo e, logo abaixo, \"Substitui a NF ..., cancelada em ...\". O vencimento é recalculado pela data da nova NF."] });
+</script>
+<script>
+// ============================================================
+// V 1.28 — Pagamento a profissional sem serviço pontual (coberturas / HE de contrato recorrente)
+// ============================================================
+// Menu visível para coordenadores, gestores e financeiro (prestador). Só o perfil "ocorrências" não vê.
+function podeVerPagamentos(){ return soPrestador() || !soOcorrencias(); }
+// Gestor vê todos os pagamentos e os dados bancários mesmo com "Meus clientes" ligado
+function privilegioPag(){ return soPrestador() || isGestor(); }
+
+function spCliOptions(sel){
+  return opt("", "Nenhum", sel || "") + S.clientes.filter(function(c){ return c.Ativo !== false && (visivel(c) || privilegioPag()); })
+    .sort(function(a, b){ return String(a.Title).localeCompare(String(b.Title), "pt-BR"); })
+    .map(function(c){ return opt(String(c.id), c.Title, String(sel || "")); }).join("");
+}
+function spNormNome(s){ return norm(String(s || "")).replace(/\s+/g, " ").trim(); }
+function spOcorrenciasDoProf(cliId, nome){
+  var n = spNormNome(nome); if (!cliId || !n) return [];
+  var pri = n.split(" ")[0], ult = n.split(" ").slice(-1)[0];
+  var lim = addDays(todayISO(), -75);
+  return (S.ocorrencias || []).filter(function(o){
+    if (String(o.ClienteId) !== String(cliId)) return false;
+    if (!(TIPOS[o.Tipo] && TIPOS[o.Tipo].grupo === "variavel")) return false;
+    if (o.Data && o.Data < lim) return false;
+    var p = spNormNome(o.Profissional); if (!p) return false;
+    return p === n || p.indexOf(n) >= 0 || n.indexOf(p) >= 0 || (p.indexOf(pri) >= 0 && p.indexOf(ult) >= 0);
+  }).sort(function(a, b){ return String(a.Data).localeCompare(String(b.Data)); });
+}
+function spCliRefresh(auto){
+  var c = byId("clientes", v("sp_cli")), el = $("spCliHint"); if (!el) return;
+  if (!c){ el.innerHTML = ""; return; }
+  if (auto !== false && !v("sp_med")){
+    $("sp_proj").value = c.Title;
+    if (!v("sp_area") && c.Area) $("sp_area").value = c.Area;
+    if (!v("sp_mot")) $("sp_mot").value = "Cobertura";
+    spDescAuto();
+  }
+  var nome = v("sp_fav") || ((spProf() || {}).Title || "");
+  var oc = spOcorrenciasDoProf(c.id, nome);
+  if (!nome){ el.innerHTML = "Escolha o profissional para ver as coberturas e horas extras dele neste cliente."; return; }
+  if (!oc.length){ el.innerHTML = "Nenhuma cobertura ou hora extra de " + esc(nome) + " lançada nas ocorrências deste cliente nos últimos 75 dias."; return; }
+  var hrs = oc.reduce(function(s, o){ return s + (Number(o.Horas) || 0); }, 0);
+  el.innerHTML = "<b>Ocorrências de " + esc(nome) + " neste cliente (últimos 75 dias):</b> " + oc.length + " lançamento(s), " + num(hrs) + " h<br>" +
+    oc.slice(-12).map(function(o){ return fmtDate(o.Data) + " · " + esc(o.Tipo) + (o.Horas ? " · " + num(o.Horas) + " h" : "") + (o.HoraInicio ? " (" + esc(o.HoraInicio) + "–" + esc(o.HoraFim || "") + ")" : ""); }).join("<br>") +
+    (oc.length > 12 ? "<br>…" : "") + "<br><span class='muted'>Use como referência para a remuneração; o valor pago ao profissional é informado por você.</span>";
+}
+
+openSolicitacao = (function(orig){ return function(id, medId){
+  orig.apply(this, arguments);
+  var sel = $("sp_med"); if (!sel || $("sp_cli")) return;
+  var pg = id ? byId("pagamentos", id) : null;
+  var cli = pg && pg.ClienteId && !pg.MedicaoId ? pg.ClienteId : "";
+  var box = document.createElement("div");
+  box.className = "full";
+  box.innerHTML = "<label>Cliente / serviço recorrente (sem serviço pontual)</label><select id='sp_cli' onchange='spCliRefresh(true)'>" + spCliOptions(cli) + "</select>" +
+    "<div class='hint' id='spCliHint'></div>";
+  sel.parentNode.parentNode.insertBefore(box, sel.parentNode.nextSibling);
+  sel.addEventListener("change", function(){ if (v("sp_med") && $("sp_cli")){ $("sp_cli").value = ""; $("spCliHint").innerHTML = ""; } });
+  $("sp_cli").addEventListener("change", function(){ if (v("sp_cli") && $("sp_med")) $("sp_med").value = ""; });
+  ["sp_prof", "sp_fav"].forEach(function(k){ var e = $(k); if (e) e.addEventListener("change", function(){ setTimeout(function(){ spCliRefresh(false); }, 0); }); });
+  var lab = sel.parentNode.querySelector("label"); if (lab) lab.textContent = "Serviço pontual (opcional)";
+  if (cli) spCliRefresh(false);
+}; })(openSolicitacao);
+
+// Atalho no menu Serviços pontuais
+(function(){
+  var b = $("btnPontual"); if (!b || $("btnPagAvulso")) return;
+  var n = document.createElement("button"); n.className = "btn-o"; n.id = "btnPagAvulso"; n.style.marginRight = "8px";
+  n.textContent = "+ Pagamento sem serviço pontual";
+  n.onclick = function(){ showTab("pagamentos"); window.__spEditId = ""; openSolicitacao(); };
+  var w = document.createElement("div"); w.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+  b.parentNode.insertBefore(w, b); w.appendChild(n); w.appendChild(b);
+})();
+aplicarPerfilMenu = (function(orig){ return function(){ orig(); var t = document.querySelector("#nav .tab[data-tab='pagamentos']"); if (t) t.classList.toggle("perfil-oculto", !podeVerPagamentos()); if ($("btnPagAvulso")) $("btnPagAvulso").classList.toggle("hidden", !podeVerPagamentos() || soPrestador()); }; })(aplicarPerfilMenu);
+
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.28", "07/12/2026", ["Pagamento a profissional sem serviço pontual (ex.: coberturas de freelancer em contrato recorrente): novo campo \"Cliente / serviço recorrente\" na solicitação, que preenche o projeto e mostra as coberturas e horas extras do profissional lançadas nas ocorrências daquele cliente. O menu Pagamentos a profissionais agora aparece também para coordenadores (cada um vê as próprias solicitações) e para gestores com \"Meus clientes\" ligado. Atalho \"+ Pagamento sem serviço pontual\" em Serviços pontuais."]]);
+if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Pagar profissional sem serviço pontual (coberturas)", obj:"Solicitar ao financeiro o pagamento de um freelancer que cobriu um serviço recorrente.", perfis:"coord", passos:[
+  "Menu <b>Pagamentos a profissionais</b> → <b>+ Solicitar pagamento</b> (ou, em Serviços pontuais, <b>+ Pagamento sem serviço pontual</b>).",
+  "Escolha o profissional, o motivo (Cobertura, Hora extra...) e deixe <b>Vincular a um serviço pontual = Nenhum</b>.",
+  "Em <b>Cliente / serviço recorrente</b>, escolha o cliente. O projeto é preenchido e aparecem as coberturas do profissional nas ocorrências, para conferir as horas.",
+  "Informe remuneração, data e modalidade e envie. O financeiro vê a solicitação na lista e trata o pagamento."] });
+
 </script>
 <script>
 /* Integração SIGE-novasreceitas -> Faturamento (#novo=, contrato v1). Dois modos:
