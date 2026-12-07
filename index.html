@@ -6147,7 +6147,7 @@ AJUDA_VERSOES.unshift(["V 1.24", "18/11/2026", ["Usuários: campo \"Acompanha os
 // ============================================================
 // AVISO DE VERSAO NOVA: confere a cada 5 min (e ao voltar para a aba) se ha publicacao nova e atualiza a pagina
 // ============================================================
-var APP_BUILD = "20261207180613";
+var APP_BUILD = "20261207194748";
 (function(){
   try { if (/[?&]u=\d+/.test(location.search)){ var q = location.search.replace(/([?&])u=\d+&?/, "$1").replace(/[?&]$/, ""); history.replaceState(null, "", location.pathname + q + location.hash); } } catch(e){}
   var avisado = false, ultima = 0;
@@ -6548,6 +6548,43 @@ if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Pagar profissional sem
   "Escolha o profissional, o motivo (Cobertura, Hora extra...) e deixe <b>Vincular a um serviço pontual = Nenhum</b>.",
   "Em <b>Cliente / serviço recorrente</b>, escolha o cliente. O projeto é preenchido e aparecem as coberturas do profissional nas ocorrências, para conferir as horas.",
   "Informe remuneração, data e modalidade e envie. O financeiro vê a solicitação na lista e trata o pagamento."] });
+
+</script>
+<script>
+// ============================================================
+// V 1.29 — Excluir solicitação de pagamento (só quem solicitou e o administrador)
+// ============================================================
+function podeExcluirPag(pg){
+  if (!pg || pg.StatusPag === "Pago") return false;
+  var me = meuEmail(); if (!me) return DEMO;
+  if (ADMIN_EXCLUSAO.indexOf(me) >= 0) return true;
+  return String(pg.SolicitanteEmail || "").toLowerCase() === me;
+}
+function excluirPagamento(id){
+  var pg = byId("pagamentos", id); if (!pg) return;
+  if (!podeExcluirPag(pg)){ showToast(pg.StatusPag === "Pago" ? "Pagamento já pago não pode ser excluído." : "Só quem solicitou ou o administrador pode excluir.", true); return; }
+  var med = pg.MedicaoId ? byId("medicoes", pg.MedicaoId) : null;
+  askConfirm("Excluir a solicitação de pagamento para " + (pg.Favorecido || "") + " (" + brl(pg.Valor) + ")? Ela sai da lista do financeiro. O serviço pontual ligado a ela (se houver) não é alterado.", async function(){
+    try {
+      setLoading(true, "Excluindo...");
+      await api.remove("pagamentos", id);
+      if (med) await registrarComunicacao(med, "Solicitação de pagamento excluída: " + (pg.Favorecido || "") + ", " + brl(pg.Valor) + ".", "sistema").catch(function(){});
+      setLoading(false); closeModal(); showToast("Solicitação excluída.", false); renderCurrent();
+    } catch (e){ setLoading(false); showToast("Não consegui excluir: " + e.message, true); }
+  }, "Excluir");
+}
+openPagamento = (function(orig){ return function(id){
+  orig.apply(this, arguments);
+  var pg = byId("pagamentos", id); if (!podeExcluirPag(pg)) return;
+  var all = $("modalBody") ? $("modalBody").querySelectorAll(".modal-actions") : []; var acoes = all[all.length - 1]; if (!acoes) return;
+  var b = document.createElement("button"); b.className = "btn-o btn-danger"; b.innerHTML = "&#128465; Excluir solicitação"; b.onclick = function(){ excluirPagamento(id); };
+  acoes.insertBefore(b, acoes.firstChild);
+}; })(openPagamento);
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.29", "07/12/2026", ["Pagamentos a profissionais: botão \"Excluir solicitação\" (só quem solicitou e o administrador; não vale para pagamento já pago). Serve para apagar testes e lançamentos por engano, inclusive os já cancelados."]]);
+if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Excluir uma solicitação de pagamento", obj:"Apagar um pagamento lançado por engano ou de teste.", perfis:"coord", passos:[
+  "Em <b>Pagamentos a profissionais</b>, clique na solicitação.",
+  "Clique em <b>Excluir solicitação</b> (aparece só para quem solicitou e para o administrador) e confirme.",
+  "Pagamento já pago não pode ser excluído."] });
 
 </script>
 <script>
