@@ -6147,7 +6147,7 @@ AJUDA_VERSOES.unshift(["V 1.24", "18/11/2026", ["Usuários: campo \"Acompanha os
 // ============================================================
 // AVISO DE VERSAO NOVA: confere a cada 5 min (e ao voltar para a aba) se ha publicacao nova e atualiza a pagina
 // ============================================================
-var APP_BUILD = "20261204113034";
+var APP_BUILD = "20261207131015";
 (function(){
   try { if (/[?&]u=\d+/.test(location.search)){ var q = location.search.replace(/([?&])u=\d+&?/, "$1").replace(/[?&]$/, ""); history.replaceState(null, "", location.pathname + q + location.hash); } } catch(e){}
   var avisado = false, ultima = 0;
@@ -6230,6 +6230,194 @@ if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Excluir um serviço po
   "Em <b>Serviços pontuais</b>, clique em <b>Abrir</b> no serviço.",
   "Clique em <b>Excluir serviço pontual</b> (aparece só para quem registrou o serviço e para o administrador).",
   "Confirme. Se houver solicitação de pagamento em aberto ligada a ele, ela é cancelada. Serviço com NF registrada ou com pagamento já pago não pode ser excluído."] });
+</script>
+<script>
+// ============================================================
+// V 1.26 — Unidades da NF (vários CNPJs no mesmo faturamento, ex.: Clariant)
+// Clientes.UnidadesNF = [{k, nome, razao, cnpj, cidade}] · Itens.UnidadeNF = k · Ocorrencias.UnidadeNF = k
+// O faturamento continua um só (um boletim); a NF é separada por unidade (CNPJ) e por código de serviço.
+// ============================================================
+SCHEMA.clientes.cols.push(["UnidadesNF", "ml"]);
+SCHEMA.itens.cols.push(["UnidadeNF", "t"]);
+SCHEMA.ocorrencias.cols.push(["UnidadeNF", "t"]);
+function unidadesNF(cli){ var a = jparse(cli && cli.UnidadesNF, []); return Array.isArray(a) ? a.filter(function(x){ return x && x.k; }) : []; }
+function temUnidadesNF(cli){ return unidadesNF(cli).length > 1; }
+function unNF(cli, k){ return unidadesNF(cli).filter(function(u){ return u.k === k; })[0] || null; }
+function unDoItem(it, cli){ var us = unidadesNF(cli); if (!us.length) return null; return (it && unNF(cli, it.UnidadeNF)) || us[0]; }
+function unDaOco(o, cli, itens){
+  if (o.UnidadeNF && unNF(cli, o.UnidadeNF)) return unNF(cli, o.UnidadeNF);
+  var it = o.ItemId ? byId("itens", idsDaOco(o)[0]) : (itens ? itemPorCargo(itens, o.Cargo) : null);
+  return unDoItem(it, cli);
+}
+function pctRetencao(txt){ return String(txt || "").split(/[·;,]/).reduce(function(s, seg){ if (/sem\s/i.test(seg)) return s; var m = seg.match(/(\d+(?:[.,]\d+)?)\s*%/); return s + (m ? parseFloat(m[1].replace(",", ".")) : 0); }, 0); }
+function codigoObj(it){ return it && it.CodigoId ? byId("codigos", it.CodigoId) : null; }
+// componentes do faturamento por unidade e código: mensalidade de cada serviço + ocorrências (com sinal)
+function componentesUnidades(med){
+  var cli = byId("clientes", med.ClienteId), L = linhasDe(med), ct = contratoVigente(med.ClienteId, med.Competencia) || contratoAtual(med.ClienteId);
+  var itens = ct ? itensDoContrato(ct.id) : [], ids = (L.ocorrIds || []).map(String);
+  var ocs = ids.length ? S.ocorrencias.filter(function(o){ return ids.indexOf(String(o.id)) >= 0; }) : ocorrenciasDe(med.ClienteId, med.Competencia);
+  var G = {}, ordem = [];
+  var grupo = function(un, it){
+    var lab = it ? codigoItem(it) : "", cod = codNum(lab) || "Sem código", key = un.k + "|" + cod;
+    if (!G[key]){ var co = codigoObj(it); G[key] = { key:key, un:un, codNum:cod, label:lab, ret:(it && it.Retencoes) || (co && co.Retencoes) || "", valor:0, serv:[], ocs:{} }; ordem.push(key); }
+    return G[key];
+  };
+  (L.lines || []).filter(function(l){ return l.tipo === "item" || l.itemId; }).forEach(function(l){
+    var it = byId("itens", l.itemId || l.rel); if (!it) return; var g = grupo(unDoItem(it, cli), it); g.valor += Number(l.padrao) || 0; g.serv.push({ n: l.servico, v: Number(l.padrao) || 0 });
+  });
+  ocs.forEach(function(o){
+    var v = Number(o.Valor) || 0; if (!v) return;
+    var it = o.ItemId ? byId("itens", idsDaOco(o)[0]) : itemPorCargo(itens, o.Cargo), un = unDaOco(o, cli, itens); if (!un) return;
+    var g = grupo(un, it); g.valor += v; var k = o.Tipo + (o.Cargo ? " – " + o.Cargo : ""); g.ocs[k] = (g.ocs[k] || 0) + v;
+  });
+  var gs = ordem.map(function(k){ return G[k]; });
+  var soma = gs.reduce(function(s, g){ return s + g.valor; }, 0), dif = r2((Number(med.ValorFaturar) || 0) - soma);
+  if (gs.length && Math.abs(dif) >= 0.01){ gs.slice().sort(function(a, b){ return b.valor - a.valor; })[0].valor += dif; }
+  gs.forEach(function(g){ g.valor = r2(g.valor); });
+  return gs;
+}
+// NF separada por unidade e código (só enquanto o faturamento ainda não tem nota registrada no formato antigo)
+gruposNF = (function(orig){ return function(med){
+  var cli = byId("clientes", med.ClienteId);
+  if (!temUnidadesNF(cli) || ehPontual(med) || notasSalvas(med).some(function(n){ return n.cod && n.cod.indexOf(" · ") < 0; })) return orig(med);
+  var gs = componentesUnidades(med); if (!gs.length) return orig(med);
+  return gs.map(function(g){
+    var disc = "Prestação de serviços referente a " + compLabel(med.Competencia) + " – " + (g.un.nome || "") + ":\n" +
+      g.serv.map(function(s){ return "- " + s.n + ": " + brl(s.v); }).concat(Object.keys(g.ocs).map(function(k){ return "- " + k + ": " + (g.ocs[k] < 0 ? "−" : "+") + brl(Math.abs(g.ocs[k])); })).join("\n") + "\nTotal: " + brl(g.valor);
+    return { cod: g.codNum + " · " + (g.un.nome || g.un.k), label: g.label, valor: g.valor, retencoes: g.ret, disc: disc, unidade: g.un };
+  });
+}; })(gruposNF);
+// na tela da NF, mostra tomador e CNPJ de cada nota
+dadosNF = (function(orig){ return function(id){
+  orig.apply(this, arguments);
+  var med = byId("medicoes", id), cli = med && byId("clientes", med.ClienteId); if (!med || !temUnidadesNF(cli)) return;
+  var gs = gruposNF(med);
+  var feitos = 0;
+  [].slice.call(document.querySelectorAll("#modalBody .card")).forEach(function(card){
+    var t = card.querySelector(".card-title"); if (!t) return;
+    var g = gs.filter(function(x){ return x.unidade && t.textContent.indexOf(x.cod) >= 0; })[0]; if (!g) return;
+    var row = function(k, val){ return "<div class='copy-row'><span class='k'>" + esc(k) + "</span><span class='val'><b>" + esc(val || "—") + "</b></span>" + (val ? "<button class='btn-ghost' onclick='copyText(" + JSON.stringify(String(val)).replace(/'/g, "&#39;") + ")'>Copiar</button>" : "") + "</div>"; };
+    var first = card.querySelector(".copy-row"); var d = document.createElement("div"); d.innerHTML = row("Tomador desta NF", g.unidade.razao || g.unidade.nome) + row("CNPJ desta NF", g.unidade.cnpj) + row("Cidade", g.unidade.cidade);
+    while (d.firstChild) card.insertBefore(d.firstChild, first); feitos++;
+  });
+  if (!feitos) return;
+  var tom = [].slice.call(document.querySelectorAll("#modalBody .copy-row")).filter(function(r){ return /^(Tomador|CNPJ)$/.test((r.querySelector(".k") || {}).textContent || ""); });
+  tom.forEach(function(r){ r.style.display = "none"; });
+}; })(dadosNF);
+
+// ---------- Tabela por unidade ----------
+function tabelaUnidades(med){
+  var cli = byId("clientes", med.ClienteId), gs = componentesUnidades(med), ns = notasSalvas(med), cond = diasCondicao(cli), out = {};
+  gs.forEach(function(g){
+    var u = g.un, o = out[u.k] = out[u.k] || { un:u, bruto:0, ret:0, nfs:[], datas:[] };
+    o.bruto += g.valor; o.ret += g.valor * pctRetencao(g.ret) / 100;
+    var cod = g.codNum + " · " + (u.nome || u.k); ns.filter(function(n){ return n.cod === cod; }).forEach(function(n){ o.nfs.push(n.num); if (n.data) o.datas.push(n.data); });
+  });
+  return unidadesNF(cli).map(function(u){ var o = out[u.k]; if (!o) return null; var dt = o.datas.sort()[0] || "";
+    return { un:u, bruto: r2(o.bruto), liq: r2(o.bruto - o.ret), nf: o.nfs.join(" / "), venc: dt ? addDays(dt, cond) : "" }; }).filter(Boolean);
+}
+var TAB_UN = null;
+function abrirTabelaUnidades(cid, comp, uk){
+  var med = medicaoDe(cid, comp, uk || ""), cli = byId("clientes", cid);
+  if (!med){ var pv = montarMedicao(cid, comp, uk || ""); if (pv.erro){ showToast(pv.erro, true); return; } med = Object.assign({ ClienteId:String(cid), Competencia:comp, Linhas: JSON.stringify({ lines: pv.lines, ocorrIds: pv.ocorrIds }) }, pv); }
+  var rows = tabelaUnidades(med), tb = rows.reduce(function(s, r){ return s + r.bruto; }, 0), tl = rows.reduce(function(s, r){ return s + r.liq; }, 0);
+  TAB_UN = { cli:cli, comp:comp, rows:rows };
+  var h = "<h3>Tabela por unidade · " + esc(cli.Title) + " · " + esc(compLabel(comp)) + "</h3><p class='msub'>Uma linha por CNPJ, para identificar e faturar cada unidade. Valor líquido = bruto − retenções do código de serviço. NF e vencimento aparecem quando o prestador registra a nota de cada unidade." + (med.id ? "" : " (prévia: medição ainda não gerada)") + "</p>" +
+    "<div class='tbl-wrap'><table class='tbl'><thead><tr><th>CNPJ</th><th>Cliente</th><th>Cidade</th><th>NF</th><th class='num'>Valor bruto</th><th class='num'>Valor líquido</th><th>Vencimento</th></tr></thead><tbody>" +
+    rows.map(function(r){ return "<tr><td style='white-space:nowrap'>" + esc(r.un.cnpj || "") + "</td><td>" + esc(r.un.razao || r.un.nome) + "</td><td>" + esc(r.un.cidade || "") + "</td><td>" + (r.nf ? esc(r.nf) : "<span class='muted'>a emitir</span>") + "</td><td class='num'>" + brl(r.bruto) + "</td><td class='num'>" + brl(r.liq) + "</td><td>" + (r.venc ? fmtDate(r.venc) : "<span class='muted'>—</span>") + "</td></tr>"; }).join("") +
+    "<tr><td colspan='4'><b>Total</b></td><td class='num'><b>" + brl(tb) + "</b></td><td class='num'><b>" + brl(tl) + "</b></td><td></td></tr></tbody></table></div>" +
+    "<div class='modal-actions'><button class='btn-o' onclick='copiarTabelaUnidades()'>Copiar tabela</button><button class='btn-o' onclick='baixarTabelaUnidades()'>Baixar Excel</button><button class='btn' onclick='closeModal()'>Fechar</button></div>";
+  openModal(h, true);
+}
+function copiarTabelaUnidades(){
+  var T = TAB_UN; if (!T) return;
+  var th = function(x){ return "<th style='background:#6e1423;color:#fff;padding:6px 10px;border:1px solid #6e1423;text-align:left'>" + x + "</th>"; }, td = function(x, r){ return "<td style='padding:6px 10px;border:1px solid #e5e6e9" + (r ? ";text-align:right" : "") + "'>" + x + "</td>"; };
+  var html = "<table style='border-collapse:collapse;font-family:Calibri,Arial;font-size:13px'><tr>" + ["CNPJ", "Cliente", "Cidade", "NF", "Valor bruto", "Valor líquido", "Vencimento"].map(th).join("") + "</tr>" +
+    T.rows.map(function(r){ return "<tr>" + td(esc(r.un.cnpj || "")) + td(esc(r.un.razao || r.un.nome)) + td(esc(r.un.cidade || "")) + td(esc(r.nf || "a emitir")) + td(brl(r.bruto), 1) + td(brl(r.liq), 1) + td(r.venc ? fmtDate(r.venc) : "—") + "</tr>"; }).join("") + "</table>";
+  var txt = T.rows.map(function(r){ return [r.un.cnpj, r.un.razao || r.un.nome, r.un.cidade, r.nf || "a emitir", brl(r.bruto), brl(r.liq), r.venc ? fmtDate(r.venc) : "—"].join("\t"); }).join("\n");
+  try { navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type:"text/html" }), "text/plain": new Blob([txt], { type:"text/plain" }) })]).then(function(){ showToast("Tabela copiada. Cole no e-mail ou no Excel.", false); }, function(){ copyText(txt, "Tabela copiada."); }); } catch (e){ copyText(txt, "Tabela copiada."); }
+}
+async function baixarTabelaUnidades(){
+  var T = TAB_UN; if (!T) return; var wb = new ExcelJS.Workbook(), ws = wb.addWorksheet("Por unidade");
+  ws.columns = [{ width:22 }, { width:40 }, { width:22 }, { width:18 }, { width:16 }, { width:16 }, { width:14 }];
+  styleHeader(ws.addRow(["CNPJ", "Cliente", "Cidade", "NF", "Valor bruto", "Valor líquido", "Vencimento"]));
+  T.rows.forEach(function(r){ ws.addRow([r.un.cnpj || "", r.un.razao || r.un.nome, r.un.cidade || "", r.nf || "a emitir", r.bruto, r.liq, r.venc ? fmtDate(r.venc) : ""]); });
+  ws.getColumn(5).numFmt = '"R$" #,##0.00'; ws.getColumn(6).numFmt = '"R$" #,##0.00';
+  var buf = await wb.xlsx.writeBuffer(), a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([buf], { type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })); a.download = "Tabela por unidade " + T.cli.Title + " " + T.comp + ".xlsx"; document.body.appendChild(a); a.click(); setTimeout(function(){ a.remove(); }, 500);
+}
+// botão na lista de Medições do mês (ao lado de Abrir) e no painel do faturamento
+renderMedicoes = (function(orig){ return function(){
+  var r = orig.apply(this, arguments);
+  [].slice.call(document.querySelectorAll("#medTable tbody tr")).forEach(function(tr){
+    var m = (tr.getAttribute("onclick") || "").match(/openMedicao\('([^']*)','([^']*)','([^']*)'\)/); if (!m) return;
+    var cli = byId("clientes", m[1]); if (!temUnidadesNF(cli) || ukPontual(m[3])) return;
+    var td = tr.lastElementChild; if (!td || td.querySelector(".btnTabUn")) return;
+    var b = document.createElement("button"); b.className = "btn-o btn-s btnTabUn"; b.style.marginRight = "6px"; b.textContent = "Tabela por unidade";
+    b.onclick = function(ev){ ev.stopPropagation(); abrirTabelaUnidades(m[1], m[2], m[3]); };
+    td.insertBefore(b, td.firstChild);
+  });
+  return r;
+}; })(renderMedicoes);
+openMedicao = (function(orig){ return function(cid, comp, uk){
+  orig.apply(this, arguments);
+  var cli = byId("clientes", cid); if (!temUnidadesNF(cli) || ukPontual(uk)) return;
+  var acoes = $("modalBody") && $("modalBody").querySelector(".modal-actions"); if (!acoes) return;
+  var b = document.createElement("button"); b.className = "btn-o"; b.textContent = "Tabela por unidade"; b.onclick = function(){ abrirTabelaUnidades(cid, comp, uk); };
+  acoes.insertBefore(b, acoes.firstChild);
+}; })(openMedicao);
+
+// ---------- Ocorrências: CNPJ de destino ----------
+function ocoUnRefresh(){
+  var w = $("wUnNF"); if (!w) return; var cli = byId("clientes", v("oCli")), us = unidadesNF(cli);
+  w.classList.toggle("hidden", us.length < 2); if (us.length < 2) return;
+  var sel = $("oUnNF"), cur = sel.value || window.__ocoUnSel || "";
+  var it = v("oItem") && v("oItem") !== "__multi" ? byId("itens", v("oItem")) : null, auto = it ? unDoItem(it, cli) : null;
+  sel.innerHTML = opt("", auto ? "Automático – " + (auto.nome || auto.k) + " · " + (auto.cnpj || "") : "Selecione o CNPJ...", cur) + us.map(function(u){ return opt(u.k, (u.nome || u.k) + " · " + (u.cnpj || "") + (u.cidade ? " · " + u.cidade : ""), cur); }).join("");
+  $("oUnHint").textContent = auto && !cur ? "Pelo serviço escolhido, a ocorrência vai para a NF de " + (auto.nome || auto.k) + "." : (cur ? "A ocorrência entra na NF deste CNPJ." : "Escolha para qual CNPJ a ocorrência será faturada.");
+}
+openOcorrencia = (function(orig){ return function(id){
+  var o = id ? byId("ocorrencias", id) : null; window.__ocoUnSel = o ? (o.UnidadeNF || "") : "";
+  orig.apply(this, arguments);
+  var anc = $("wItem"); if (!anc) return;
+  var d = document.createElement("div"); d.id = "wUnNF"; d.className = "hidden";
+  d.innerHTML = "<label>CNPJ de destino (NF)</label><select id='oUnNF' onchange='window.__ocoUnSel=this.value;ocoFormRefresh()'></select><div class='hint' id='oUnHint'></div>";
+  anc.parentNode.insertBefore(d, anc.nextSibling);
+  ocoUnRefresh();
+}; })(openOcorrencia);
+ocoFormRefresh = (function(orig){ return function(){ var r = orig.apply(this, arguments); ocoUnRefresh(); ocoTomCnpj(); return r; }; })(ocoFormRefresh);
+ocoForm = (function(orig){ return function(){ var o = orig(); var w = $("wUnNF"); o.UnidadeNF = w && !w.classList.contains("hidden") ? v("oUnNF") : ""; return o; }; })(ocoForm);
+salvarOcorrencia = (function(orig){ return function(id){
+  var w = $("wUnNF"), cli = byId("clientes", v("oCli"));
+  if (w && !w.classList.contains("hidden") && !v("oUnNF")){
+    var it = v("oItem") && v("oItem") !== "__multi" ? byId("itens", v("oItem")) : null, ctx = contratoVigente(v("oCli"), v("oComp") || compOf(v("oData")));
+    if (!it && !(ctx && itemPorCargo(itensDoContrato(ctx.id), v("oCargo")))){ showToast("Escolha o CNPJ de destino da ocorrência.", true); return; }
+  }
+  return orig.apply(this, arguments);
+}; })(salvarOcorrencia);
+// clientes com tomadores (ex.: Gerdau Pinda, Tenaris): mostra o CNPJ junto do nome da unidade
+function ocoTomCnpj(){
+  var sel = $("oTom"); if (!sel) return; var cli = byId("clientes", v("oCli")); if (!cli) return;
+  [].slice.call(sel.options).forEach(function(op){ if (!op.value || op.value === "__varias" || op.dataset.cnpj) return; var tm = tomadorDe(cli, op.value); if (tm && tm.cnpj){ op.textContent += " · CNPJ " + tm.cnpj; op.dataset.cnpj = 1; } });
+  [].slice.call(document.querySelectorAll(".oTomCk")).forEach(function(ck){ var lb = ck.parentNode; if (lb.dataset.cnpj) return; var tm = tomadorDe(cli, ck.value); if (tm && tm.cnpj){ lb.appendChild(document.createTextNode(" · CNPJ " + tm.cnpj)); lb.dataset.cnpj = 1; } });
+}
+// ---------- Serviço do contrato: unidade da NF ----------
+openItem = (function(orig){ return function(ctId, itemId){
+  orig.apply(this, arguments);
+  var ct = byId("contratos", ctId), cli = ct && byId("clientes", ct.ClienteId), us = unidadesNF(cli); if (us.length < 2) return;
+  var it = itemId ? byId("itens", itemId) : {}, form = document.querySelector("#modalBody .form"); if (!form) return;
+  var d = document.createElement("div"); d.innerHTML = "<label>Unidade da NF (CNPJ)</label><select id='i_UnNF'>" + us.map(function(u){ return opt(u.k, (u.nome || u.k) + " · " + (u.cnpj || ""), it.UnidadeNF || us[0].k); }).join("") + "</select>";
+  form.insertBefore(d, form.children[1] || null);
+}; })(openItem);
+salvarItem = (function(orig){ return function(){
+  var un = $("i_UnNF") ? v("i_UnNF") : null; if (un === null) return orig.apply(this, arguments);
+  var bkC = api.create, bkU = api.update;
+  api.create = function(key, f){ if (key === "itens") f = Object.assign({}, f, { UnidadeNF: un }); return bkC.call(api, key, f); };
+  api.update = function(key, id, f){ if (key === "itens") f = Object.assign({}, f, { UnidadeNF: un }); return bkU.call(api, key, id, f); };
+  var r; try { r = orig.apply(this, arguments); } finally { if (r && r.then) r.then(function(){ api.create = bkC; api.update = bkU; }, function(){ api.create = bkC; api.update = bkU; }); else { api.create = bkC; api.update = bkU; } }
+  return r;
+}; })(salvarItem);
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.26", "07/12/2026", ["Unidades da NF: cliente com vários CNPJs no mesmo faturamento (ex.: Clariant Suzano, São Paulo, Ananindeua e Bentonita). Cada serviço é ligado ao seu CNPJ e a tela Conferir e emitir a NF separa uma nota por CNPJ e código, mostrando tomador, CNPJ e cidade de cada nota.", "Botão \"Tabela por unidade\" em Medições do mês (ao lado de Abrir) e no painel do faturamento: CNPJ, cliente, cidade, NF, valor bruto, valor líquido e vencimento de cada unidade, com Copiar e Baixar Excel.", "Ocorrências: campo \"CNPJ de destino (NF)\" nos clientes com várias unidades (automático pelo serviço escolhido); nos clientes com tomadores, o CNPJ aparece ao lado do nome da unidade."]]);
 </script>
 <script>
 /* Integração SIGE-novasreceitas -> Faturamento (#novo=, contrato v1). Dois modos:
