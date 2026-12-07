@@ -6147,7 +6147,7 @@ AJUDA_VERSOES.unshift(["V 1.24", "18/11/2026", ["Usuários: campo \"Acompanha os
 // ============================================================
 // AVISO DE VERSAO NOVA: confere a cada 5 min (e ao voltar para a aba) se ha publicacao nova e atualiza a pagina
 // ============================================================
-var APP_BUILD = "20261207131015";
+var APP_BUILD = "20261207134911";
 (function(){
   try { if (/[?&]u=\d+/.test(location.search)){ var q = location.search.replace(/([?&])u=\d+&?/, "$1").replace(/[?&]$/, ""); history.replaceState(null, "", location.pathname + q + location.hash); } } catch(e){}
   var avisado = false, ultima = 0;
@@ -6418,6 +6418,55 @@ salvarItem = (function(orig){ return function(){
   return r;
 }; })(salvarItem);
 if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.26", "07/12/2026", ["Unidades da NF: cliente com vários CNPJs no mesmo faturamento (ex.: Clariant Suzano, São Paulo, Ananindeua e Bentonita). Cada serviço é ligado ao seu CNPJ e a tela Conferir e emitir a NF separa uma nota por CNPJ e código, mostrando tomador, CNPJ e cidade de cada nota.", "Botão \"Tabela por unidade\" em Medições do mês (ao lado de Abrir) e no painel do faturamento: CNPJ, cliente, cidade, NF, valor bruto, valor líquido e vencimento de cada unidade, com Copiar e Baixar Excel.", "Ocorrências: campo \"CNPJ de destino (NF)\" nos clientes com várias unidades (automático pelo serviço escolhido); nos clientes com tomadores, o CNPJ aparece ao lado do nome da unidade."]]);
+</script>
+<script>
+// ============================================================
+// V 1.27 — Substituir NF cancelada (novo nº), guardando o histórico na própria nota
+// ============================================================
+function podeSubstituirNF(){ return !soOcorrencias(); }   // coordenadores, gestores e prestador (financeiro)
+function histNotaTxt(nt){ return (nt.hist || []).map(function(h){ return "Substitui a NF " + h.num + (h.data ? " de " + fmtDate(h.data) : "") + ", cancelada em " + fmtDate(h.cancelada) + (h.motivo ? " (" + h.motivo + ")" : "") + (h.por ? " · registrado por " + h.por : ""); }); }
+dadosNF = (function(orig){ return function(id){
+  orig.apply(this, arguments);
+  var med = byId("medicoes", id); if (!med) return; var ns = notasDe(med); if (!ns.length) return;
+  [].slice.call(document.querySelectorAll("#modalBody .card")).forEach(function(card){
+    var bd = [].slice.call(card.querySelectorAll(".badge")).filter(function(b){ return /NF nº/.test(b.textContent); })[0]; if (!bd) return;
+    var num = (bd.textContent.match(/NF nº\s*(.+?)\s+de\s+/) || [])[1]; var idx = ns.findIndex(function(n){ return String(n.num) === String(num); }); if (idx < 0) return;
+    var nt = ns[idx], h = histNotaTxt(nt);
+    if (h.length){ var d = document.createElement("div"); d.className = "small"; d.style.cssText = "margin:2px 0 6px;color:#a15c00"; d.innerHTML = h.map(esc).join("<br>"); bd.parentNode.parentNode.insertBefore(d, bd.parentNode.nextSibling); }
+    if (podeSubstituirNF()){ var b = document.createElement("button"); b.className = "btn-ghost"; b.style.marginLeft = "8px"; b.textContent = "Substituir NF (cancelada)"; b.onclick = function(){ formSubstituirNF(id, idx); }; bd.parentNode.appendChild(b); }
+  });
+}; })(dadosNF);
+function formSubstituirNF(id, idx){
+  var med = byId("medicoes", id), nt = notasDe(med)[idx], cli = byId("clientes", med.ClienteId) || {};
+  var h = "<h3>Substituir NF cancelada</h3><p class='msub'>" + esc(cli.Title) + (med.UnidadeNome ? " · " + esc(med.UnidadeNome) : "") + " · " + compLabel(med.Competencia) + (nt.cod ? " · " + esc(nt.cod) : "") + ". A NF atual fica guardada no histórico como cancelada.</p><div class='form'>" +
+    "<div><label>NF cancelada</label><input value='" + esc(nt.num) + (nt.data ? " de " + fmtDate(nt.data) : "") + "' disabled></div><div><label>Data do cancelamento</label><input type='date' id='snCanc' value='" + todayISO() + "'></div>" +
+    "<div><label>Nº da nova NF</label><input id='snNum'></div><div><label>Data de emissão da nova NF</label><input type='date' id='snData' value='" + todayISO() + "'></div>" +
+    "<div class='full'><label>Motivo do cancelamento</label><textarea id='snMot' placeholder='Ex.: texto da discriminação incorreto'></textarea></div></div>" +
+    "<div class='modal-actions'><button class='btn-o' onclick=\"dadosNF('" + id + "')\">Voltar</button><button class='btn' onclick=\"salvarSubstituirNF('" + id + "'," + idx + ")\">Salvar nova NF</button></div>";
+  openModal(h);
+}
+async function salvarSubstituirNF(id, idx){
+  var med = byId("medicoes", id), num = v("snNum").trim(), dt = v("snData"), canc = v("snCanc"), mot = v("snMot").trim();
+  if (!num){ showToast("Informe o nº da nova NF.", true); return; }
+  if (!dt){ showToast("Informe a data de emissão da nova NF.", true); return; }
+  if (!mot){ showToast("Informe o motivo do cancelamento.", true); return; }
+  var ns = notasDe(med).map(function(n){ return Object.assign({}, n, { hist: (n.hist || []).slice() }); }), nt = ns[idx], antigo = nt.num;
+  if (String(num) === String(antigo)){ showToast("O nº novo é igual ao da NF cancelada.", true); return; }
+  nt.hist.push({ num: nt.num, data: nt.data || "", cancelada: canc || todayISO(), motivo: mot, por: CURRENT_USER.name || CURRENT_USER.email || "" });
+  nt.num = num; nt.data = dt; if (nt.pag !== "Pago") nt.venc = "";
+  var f = Object.assign(agregadoNotas(med, ns), { NumNF: ns.map(function(x){ return x.num; }).join(" / "), DataNF: minD(ns.map(function(x){ return x.data; })) });
+  await safe(async function(){
+    await api.update("medicoes", id, f);
+    await registrarComunicacao(med, "NF " + antigo + " cancelada em " + fmtDate(canc) + " (" + mot + ") e substituída pela NF " + num + " de " + fmtDate(dt) + ".", "sistema").catch(function(){});
+  }, "NF substituída. A NF " + antigo + " ficou no histórico.");
+  dadosNF(id); renderCurrent();
+}
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.27", "07/12/2026", ["NF cancelada e reemitida: botão \"Substituir NF (cancelada)\" em Dados da NF. Informe o nº e a data da nova NF e o motivo; a NF antiga fica no histórico da nota (\"Substitui a NF ..., cancelada em ...\") e o registro vai para a comunicação do faturamento. Coordenadores, gestores e o financeiro podem usar."]]);
+if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Substituir uma NF cancelada", obj:"Trocar o nº de uma NF que foi cancelada e emitida de novo, sem perder o histórico.", perfis:"coord", passos:[
+  "Abra o faturamento e clique em <b>Dados da NF</b> (ou Conferir e emitir a NF).",
+  "Na nota cancelada, clique em <b>Substituir NF (cancelada)</b>.",
+  "Informe a data do cancelamento, o nº e a data da nova NF e o motivo. Salve.",
+  "A nota passa a mostrar o nº novo e, logo abaixo, \"Substitui a NF ..., cancelada em ...\". O vencimento é recalculado pela data da nova NF."] });
 </script>
 <script>
 /* Integração SIGE-novasreceitas -> Faturamento (#novo=, contrato v1). Dois modos:
