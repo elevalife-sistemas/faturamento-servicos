@@ -6147,7 +6147,7 @@ AJUDA_VERSOES.unshift(["V 1.24", "18/11/2026", ["Usuários: campo \"Acompanha os
 // ============================================================
 // AVISO DE VERSAO NOVA: confere a cada 5 min (e ao voltar para a aba) se ha publicacao nova e atualiza a pagina
 // ============================================================
-var APP_BUILD = "20261207194748";
+var APP_BUILD = "20261208175313";
 (function(){
   try { if (/[?&]u=\d+/.test(location.search)){ var q = location.search.replace(/([?&])u=\d+&?/, "$1").replace(/[?&]$/, ""); history.replaceState(null, "", location.pathname + q + location.hash); } } catch(e){}
   var avisado = false, ultima = 0;
@@ -6585,6 +6585,101 @@ if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Excluir uma solicitaç
   "Em <b>Pagamentos a profissionais</b>, clique na solicitação.",
   "Clique em <b>Excluir solicitação</b> (aparece só para quem solicitou e para o administrador) e confirme.",
   "Pagamento já pago não pode ser excluído."] });
+
+</script>
+<script>
+// ============================================================
+// V 1.30 — Aviso e instrução: novo usuário precisa estar no grupo Membros do site BPM
+// ============================================================
+var LINK_MEMBROS_BPM = "https://elevalife.sharepoint.com/sites/BUSINESSPROCESSMANAGEMENT/_layouts/15/people.aspx?MembershipGroupId=5";
+function avisoMembrosBPM(){
+  return "<div class='full' style='background:#fff7e6;border:1px solid #f0c36d;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.5'>" +
+    "<b>&#9888; Importante: libere também o acesso no SharePoint.</b> Este cadastro só define o que a pessoa vê dentro do sistema. " +
+    "Sem estar no grupo <b>Membros de BUSINESS PROCESS MANAGEMENT</b>, o sistema abre vazio para ela (sem clientes no formulário).<ol style='margin:6px 0 0 18px;padding:0'>" +
+    "<li>Clique em <a href='" + LINK_MEMBROS_BPM + "' target='_blank' rel='noopener'>abrir o grupo Membros do site BPM</a>.</li>" +
+    "<li>Clique em <b>Novo</b> &rsaquo; <b>Adicionar usuários a este grupo</b>.</li>" +
+    "<li>Digite o e-mail da pessoa, desmarque \"Enviar um convite por e-mail\" (opcional) e clique em <b>Compartilhar</b>.</li>" +
+    "<li>Peça para a pessoa sair e entrar de novo no sistema (ou Ctrl+F5).</li></ol>" +
+    "<div class='small muted' style='margin-top:4px'>Quem está nesse grupo também consegue abrir as listas pelo SharePoint, inclusive pagamentos e dados bancários. Só o administrador do site consegue adicionar.</div></div>";
+}
+openUsuario = (function(orig){ return function(){
+  orig.apply(this, arguments);
+  var f = $("modalBody") && $("modalBody").querySelector(".form"); if (!f || $("avisoBPM")) return;
+  var w = document.createElement("div"); w.id = "avisoBPM"; w.className = "full"; w.innerHTML = avisoMembrosBPM(); f.appendChild(w);
+}; })(openUsuario);
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.30", "08/12/2026", ["Cadastro de usuário: aviso e passo a passo para incluir a pessoa no grupo Membros do site BPM no SharePoint. Sem isso o sistema abre vazio para ela (ex.: não aparecem clientes no formulário de ocorrências)."]]);
+if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Liberar acesso de uma pessoa nova", obj:"Fazer o sistema abrir com os dados para quem acabou de ser cadastrado.", perfis:"gestor", passos:[
+  "Em <b>Configuração › Usuários e acesso</b>, cadastre a pessoa em <b>+ Usuário</b> e escolha o acesso (ex.: Só lança ocorrências).",
+  "No SharePoint, abra o grupo <a href='" + LINK_MEMBROS_BPM + "' target='_blank' rel='noopener'>Membros de BUSINESS PROCESS MANAGEMENT</a>.",
+  "Clique em <b>Novo › Adicionar usuários a este grupo</b>, digite o e-mail e clique em <b>Compartilhar</b>.",
+  "Peça para a pessoa sair e entrar de novo no sistema. Se o formulário continuar sem clientes, confira se ela está no grupo."] });
+
+</script>
+<script>
+// ============================================================
+// V 1.31 — Boletim separado de um serviço em competência(s) específica(s)
+// (ex.: serviço novo na Opella com BM próprio neste mês; no mês seguinte volta a ir junto)
+// ============================================================
+SCHEMA.itens.cols.push(["BoletimSeparado", "t"]);
+function compsSeparado(it){ return String((it && it.BoletimSeparado) || "").split(/[;,\s]+/).filter(function(x){ return /^\d{4}-\d{2}$/.test(x); }); }
+function itensSeparados(cid, comp){
+  var cli = byId("clientes", cid); if (!cli || cli.FaturarPorServico) return [];
+  var ct = contratoVigente(cid, comp); if (!ct) return [];
+  return itensDoContrato(ct.id).filter(function(it){ return compsSeparado(it).indexOf(comp) >= 0; });
+}
+function ehUkSeparado(uk){ return String(uk || "").indexOf("S:") === 0; }
+unidadesDe = (function(orig){ return function(cid, comp){
+  var out = orig.apply(this, arguments), seps = itensSeparados(cid, comp); if (!seps.length) return out;
+  var cli = byId("clientes", cid), novos = [];
+  seps.forEach(function(it){ divisaoDe(it, cli).forEach(function(d){ var tm = tomadorDe(cli, d.t);
+    novos.push({ key:"S:" + it.id + "|" + (d.t || ""), nome: nomeItemUnid(it, cli) + (tm.nome && tomadoresDe(cli).length > 1 ? " " + tm.nome : ""), itemId:String(it.id), t:d.t || "", pct:Number(d.pct), pedido:d.pedido || it.NumPedido || "", para:d.para || tm.para || "", cc:d.cc || tm.cc || "", separado:true }); }); });
+  var ks = novos.map(function(u){ return u.key; });
+  out = out.filter(function(u){ return !(u.antiga && ks.indexOf(u.key) >= 0); });
+  var i = out.findIndex(function(u){ return u.antiga; }); if (i < 0) i = out.length;
+  return out.slice(0, i).concat(novos, out.slice(i));
+}; })(unidadesDe);
+montarMedicao = (function(orig){ return function(cid, comp, uk){
+  var r = orig.apply(this, arguments); if (!r || r.erro || ehUkSeparado(uk)) return r;
+  var seps = itensSeparados(cid, comp); if (!seps.length) return r;
+  var ids = seps.map(function(it){ return String(it.id); });
+  r.lines = r.lines.filter(function(l){ return ids.indexOf(String(l.itemId || "")) < 0 && ids.indexOf(String(l.rel || "")) < 0; });
+  var tira = []; unidadesDe(cid, comp).filter(function(u){ return u.separado; }).forEach(function(u){ var s = orig(cid, comp, u.key); if (s && !s.erro) tira = tira.concat(s.ocorrIds || []); });
+  r.ocorrIds = (r.ocorrIds || []).filter(function(id){ return tira.indexOf(id) < 0; });
+  var t = r.lines.reduce(function(a, l){ a.p += l.padrao; a.d += l.desconto; a.a += l.acrescimo; return a; }, { p:0, d:0, a:0 });
+  r.ValorPadrao = r2(t.p); r.Descontos = r2(t.d); r.Acrescimos = r2(t.a); r.ValorFaturar = r2(t.p - t.d + t.a);
+  return r;
+}; })(montarMedicao);
+itensDaUnidade = (function(orig){ return function(cid, comp, uk){
+  var r = orig.apply(this, arguments); if (ehUkSeparado(uk)) return r;
+  var ids = itensSeparados(cid, comp).map(function(it){ return String(it.id); });
+  return ids.length ? r.filter(function(i){ return ids.indexOf(String(i.id)) < 0; }) : r;
+}; })(itensDaUnidade);
+// ---------- campo no cadastro do serviço ----------
+openItem = (function(orig){ return function(ctId, itemId){
+  orig.apply(this, arguments);
+  var ct = byId("contratos", ctId), cli = ct && byId("clientes", ct.ClienteId); if (!cli || cli.FaturarPorServico) return;
+  var it = itemId ? byId("itens", itemId) : {}, form = document.querySelector("#modalBody .form"); if (!form || $("i_Sep")) return;
+  var d = document.createElement("div"); d.className = "full";
+  d.innerHTML = "<label>Boletim separado na(s) competência(s)</label><input id='i_Sep' value='" + esc(compsSeparado(it).join(", ")) + "' placeholder='ex.: 2026-11 (em branco = vai junto no boletim do cliente)'>" +
+    "<div class='hint'>Nessas competências este serviço sai num boletim (BM) e numa NF próprios. Nos outros meses volta para o boletim junto com os demais serviços. Use o formato AAAA-MM; para mais de um mês, separe por vírgula.</div>";
+  form.appendChild(d);
+}; })(openItem);
+salvarItem = (function(orig){ return function(){
+  if (!$("i_Sep")) return orig.apply(this, arguments);
+  var raw = v("i_Sep"), cs = raw.split(/[;,\s]+/).filter(Boolean);
+  if (cs.some(function(x){ return !/^\d{4}-\d{2}$/.test(x); })){ showToast("Boletim separado: use o formato AAAA-MM (ex.: 2026-11).", true); return; }
+  var sep = cs.join(", ");
+  var bkC = api.create, bkU = api.update;
+  api.create = function(key, f){ if (key === "itens") f = Object.assign({}, f, { BoletimSeparado: sep }); return bkC.call(api, key, f); };
+  api.update = function(key, id, f){ if (key === "itens") f = Object.assign({}, f, { BoletimSeparado: sep }); return bkU.call(api, key, id, f); };
+  var rr; try { rr = orig.apply(this, arguments); } finally { if (rr && rr.then) rr.then(function(){ api.create = bkC; api.update = bkU; }, function(){ api.create = bkC; api.update = bkU; }); else { api.create = bkC; api.update = bkU; } }
+  return rr;
+}; })(salvarItem);
+if (typeof AJUDA_VERSOES !== "undefined") AJUDA_VERSOES.unshift(["V 1.31", "08/12/2026", ["Boletim separado por competência: no cadastro do serviço, o campo \"Boletim separado na(s) competência(s)\" faz o serviço sair num boletim (BM) e NF próprios só naqueles meses (ex.: serviço novo que começou depois do boletim do mês já enviado). Nos outros meses ele volta a ir junto com os demais serviços."]]);
+if (typeof AJUDA_USO !== "undefined") AJUDA_USO.push({ t:"Enviar o boletim de um serviço separado em um mês", obj:"Mandar um BM só de um serviço (ex.: serviço novo) sem mexer no boletim do cliente.", perfis:"coord", passos:[
+  "Em <b>Clientes e contratos</b>, abra o serviço e preencha <b>Boletim separado na(s) competência(s)</b> com o mês (ex.: 2026-11). Salve.",
+  "Em <b>Medições do mês</b>, na competência escolhida, aparece uma linha só com esse serviço. Gere, confira e envie normalmente.",
+  "O boletim principal do cliente deixa de contar esse serviço naquele mês. Nos meses seguintes, tudo volta a sair junto."] });
 
 </script>
 <script>
